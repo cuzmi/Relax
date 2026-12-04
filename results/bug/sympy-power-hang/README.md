@@ -3,8 +3,8 @@
 | 项目 | 内容                                                                                                                                                                                                                                                                                                                                               |
 | ---- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | 分支 | [`bug/sympy-power-hang`](https://github.com/cuzmi/Relax/tree/bug/sympy-power-hang)（基于上游 main `31c85a93`）                                                                                                                                                                                                                                     |
-| 提交 | [`ccd97d86`](https://github.com/cuzmi/Relax/commit/ccd97d86ea1dc71a91b1a0fc6dd6dd3e10a1c8f0) `fix(rewards): stop huge powers from hanging the math grader`（已推送到 fork，还没向上游提 PR）                                                                                                                                                       |
-| 改动 | [`relax/engine/rewards/math_utils.py`](https://github.com/cuzmi/Relax/blob/ccd97d86ea1dc71a91b1a0fc6dd6dd3e10a1c8f0/relax/engine/rewards/math_utils.py) +16 行；新增测试 [`tests/cpu/engine/rewards/test_math_utils.py`](https://github.com/cuzmi/Relax/blob/ccd97d86ea1dc71a91b1a0fc6dd6dd3e10a1c8f0/tests/cpu/engine/rewards/test_math_utils.py) |
+| 提交 | [`05e4482e`](https://github.com/cuzmi/Relax/commit/05e4482e063db33d0bc120201fe37136f2ec5520) `fix(rewards): stop huge powers from hanging the math grader`（已推送到 fork，还没向上游提 PR）                                                                                                                                                       |
+| 改动 | [`relax/engine/rewards/math_utils.py`](https://github.com/cuzmi/Relax/blob/05e4482e063db33d0bc120201fe37136f2ec5520/relax/engine/rewards/math_utils.py) +16 行；新增测试 [`tests/cpu/engine/rewards/test_math_utils.py`](https://github.com/cuzmi/Relax/blob/05e4482e063db33d0bc120201fe37136f2ec5520/tests/cpu/engine/rewards/test_math_utils.py) |
 | 来源 | [cuzmi/Relax#1](https://github.com/cuzmi/Relax/issues/1) 第 1.1 节第 3 条 “Stacked powers hang sympy”                                                                                                                                                                                                                                              |
 
 ______________________________________________________________________
@@ -161,7 +161,7 @@ Relax 的 `math_utils.py` 是从 DeepScaleR 项目抄过来的（文件第一行
 
 本来打算照搬 miles 的修复，但先对它做了测试，结果发现了两个问题。
 
-> 注意：下面两个问题都是 **miles 的修法**的问题。本次提交的代码（`ccd97d86`）两个都没有：5 种写法全部拦下，正确答案全部判对。我第一版草稿是在 miles 的正则上扩展的，也有第 2 个问题，提交前已经改掉（见 7.1 的四版本对比）。
+> 注意：下面两个问题都是 **miles 的修法**的问题。本次提交的代码（`05e4482e`）两个都没有：5 种写法全部拦下，正确答案全部判对。我第一版草稿是在 miles 的正则上扩展的，也有第 2 个问题，提交前已经改掉（见 7.1 的四版本对比）。
 
 1. **漏网之鱼**：miles 的规则挡不住“指数前先写符号、再写括号”的写法，比如 `9**-(9**9)`、`9**+(9**9)`、`9**((9**9))`，一共 5 种。我在修复前的代码上实测过，这些写法都会卡死。
 
@@ -209,7 +209,7 @@ ______________________________________________________________________
 
 ### 6.1 代码
 
-下面是简化后的代码，中文注释是我为了说明加的。完整改动见提交 [`ccd97d86`](https://github.com/cuzmi/Relax/commit/ccd97d86ea1dc71a91b1a0fc6dd6dd3e10a1c8f0)（本地可以用 `git show ccd97d86` 查看）。
+下面是简化后的代码，中文注释是我为了说明加的。完整改动见提交 [`05e4482e`](https://github.com/cuzmi/Relax/commit/05e4482e063db33d0bc120201fe37136f2ec5520)（本地可以用 `git show 05e4482e` 查看）。
 
 ```python
 # 新增两条规则：先把 ** 统一换成 ^，再检查
