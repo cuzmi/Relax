@@ -163,6 +163,10 @@ def _strip_string(string):
 # sympy might hang -- we don't care about trying to be lenient in these cases
 BAD_SUBSTRINGS = ["^{", "^("]
 BAD_REGEXES = [r"\^[0-9]+\^", r"\^[0-9][0-9]+"]
+# Matched after `**` is rewritten to `^`. Signs and opening brackets may sit between `^` and its
+# exponent, as in `^+9` or `**-(9**9)`.
+HUGE_EXPONENT_REGEX = r"\^[+\-(]*[0-9]{3,}"  # an exponent of three or more digits
+STACKED_POWER_REGEX = r"\^([+\-(]*)[0-9]+(\)*)(?=\^)"  # an exponent followed by another `^`
 TUPLE_CHARS = "()[]"
 
 
@@ -341,6 +345,18 @@ def should_allow_eval(expr: str):
 
     for bad_regex in BAD_REGEXES:
         if re.search(bad_regex, expr) is not None:
+            return False
+
+    # _sympy_parse also reads `**` as a power, and a sign or bracket before the exponent
+    # (`9^+9^9`, `9**-(9**9)`) gets past the digit-only checks above. sympy would then build
+    # 9**(9**9), an integer of about 370 million digits, and the reward worker would stall on it.
+    powers = re.sub(r"\s*(?:\*\*|\^)\s*", "^", expr)
+    if re.search(HUGE_EXPONENT_REGEX, powers) is not None:
+        return False
+    for match in re.finditer(STACKED_POWER_REGEX, powers):
+        # In `9^(9)^9` the brackets belong to the exponent, so the next `^` raises the exponent.
+        # In `(1+x^2)^2` a bracket opened before the base closes first, so the next `^` squares the bracket.
+        if match.group(2).count(")") <= match.group(1).count("("):
             return False
 
     return True
