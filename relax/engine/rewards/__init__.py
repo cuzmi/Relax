@@ -3,6 +3,7 @@
 import asyncio
 import inspect
 import random
+import uuid
 from contextlib import nullcontext
 from typing import Any, Callable
 
@@ -31,6 +32,12 @@ _shared_session: aiohttp.ClientSession | None = None
 _MAX_CONTEXT_VALUE_LENGTH = 64
 _MAX_GROUP_CONTEXT_SAMPLES = 4
 _MAX_GROUP_CONTEXT_LENGTH = 2048
+# Rule-based grading normally takes well under a second (the slowest case
+# measured took about 0.3 s). A grade still running after this long is stuck,
+# e.g. sympy expanding 9**(1+9**9), and would stall the whole rollout.
+REWARD_TIMEOUT_SECONDS = 30.0
+# How many times a sample is resent after its worker dies before the error is raised.
+_MAX_WORKER_DEATHS_PER_SAMPLE = 3
 
 
 class RewardExecutionError(RuntimeError):
@@ -242,6 +249,8 @@ class RewardExecutor:
         self._worker_name_prefix = worker_name_prefix
         self._semaphore: asyncio.Semaphore | None = None
         self._workers: list = []
+        self._started_workers: set = set()
+        self._timeout_count = 0
         self._worker_init_lock = None
         self._worker_index = 0
         self._custom_reward_functions: dict[str, Callable[..., Any]] = {}
@@ -299,9 +308,77 @@ class RewardExecutor:
             )
 
     def _next_worker(self):
-        worker = self._workers[self._worker_index % self._num_workers]
+        return self._next_worker_slot()[1]
+
+    def _next_worker_slot(self) -> tuple[int, Any]:
+        index = self._worker_index % self._num_workers
         self._worker_index += 1
-        return worker
+        return index, self._workers[index]
+
+    async def _wait_until_started(self, worker: Any) -> None:
+        # Starting an actor can take seconds; keep that out of the grading timeout.
+        if worker not in self._started_workers:
+            await worker.__ray_ready__.remote()
+            self._started_workers.add(worker)
+
+    def _replace_worker(self, args: Any, index: int, worker: Any) -> None:
+        """Kill a stuck or dead worker and put a fresh one in its slot."""
+        if self._workers[index] is not worker:
+            return  # another sample already replaced it
+        ray.kill(worker)
+        self._started_workers.discard(worker)
+        # A new name: reusing the old one with get_if_exists can return the dying actor.
+        name = f"{self._worker_name_prefix}_{index}_{uuid.uuid4().hex[:8]}"
+        self._workers[index] = RewardWorker.options(**with_control_plane_affinity(args, {"name": name})).remote()
+
+    async def _compute_sync_reward(
+        self, args: Any, sample: Sample, rm_type: str, response: str, label: Any, metadata: dict
+    ) -> Any:
+        """Grade on the worker pool, replacing workers that hang or die.
+
+        A grade that runs longer than REWARD_TIMEOUT_SECONDS has its worker
+        killed, and the sample is graded as an empty answer instead. Every
+        built-in reward scores that like a wrong answer, in its usual shape.
+        """
+        await self._ensure_workers(args)
+        deaths = 0
+        while True:
+            index, worker = self._next_worker_slot()
+            try:
+                await self._wait_until_started(worker)
+                ref = worker.compute.remote(rm_type, response, label, metadata=metadata)
+                return await asyncio.wait_for(ref, timeout=REWARD_TIMEOUT_SECONDS)
+            except (asyncio.TimeoutError, ray.exceptions.RayActorError) as exc:
+                if isinstance(exc, asyncio.TimeoutError) and self._workers[index] is worker:
+                    # This grade is the one stuck on the worker.
+                    self._replace_worker(args, index, worker)
+                    if response == "":
+                        raise
+                    self._timeout_count += 1
+                    logger.warning(
+                        "Reward %r ran longer than %ss for %s; killed reward worker %d and graded the "
+                        "sample as an empty answer (%d timeouts so far).",
+                        rm_type,
+                        REWARD_TIMEOUT_SECONDS,
+                        _sample_context(sample),
+                        index,
+                        self._timeout_count,
+                    )
+                    response = ""
+                    continue
+                # The worker died under this sample: it was killed for a stuck
+                # grade queued ahead of it, or it crashed. Resend the sample.
+                deaths += 1
+                if deaths > _MAX_WORKER_DEATHS_PER_SAMPLE:
+                    raise
+                if self._workers[index] is worker:
+                    # Not killed by a timeout here, so it is worth a warning.
+                    logger.warning(
+                        "Reward worker %d died while grading %s; replacing it and resending the sample.",
+                        index,
+                        _sample_context(sample),
+                    )
+                    self._replace_worker(args, index, worker)
 
     def _load_custom_reward(self, path: str) -> Callable[..., Any]:
         function = self._custom_reward_functions.get(path)
@@ -470,10 +547,7 @@ class RewardExecutor:
             # Default to sync path for any non-empty rm_type not registered
             # as async; unknown types keep failing inside the worker.
             if rm_type:
-                await self._ensure_workers(args)
-                worker = self._next_worker()
-                ref = worker.compute.remote(rm_type, response, label, metadata=metadata)
-                return await ref
+                return await self._compute_sync_reward(args, sample, rm_type, response, label, metadata)
 
             # --- no rm_type specified -----------------------------------------
             raise NotImplementedError("Rule-based RM type is not specified.")
